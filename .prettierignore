@@ -4,3 +4,5 @@ coverage/
 package-lock.json
 fixtures/clp/v2.0/fixtures.json
 fixtures/clp/v2.1/fixtures.json
+fixtures/clp/m27-vector-path/fixtures.json
+fixtures/clp/v2.5/fixtures.json

@@ -49,6 +49,7 @@
     "ci": "npm run check && npm run test && npm run build && npm run format",
     "example:conformance": "tsx examples/clp-conformance.ts",
     "example:presentation": "tsx examples/clp-presentation-probe.ts",
+    "example:vector": "tsx examples/clp-vector-probe.ts",
     "example:scene-batch": "tsx examples/clp-scene-batch-probe.ts",
     "example:window-metadata": "tsx examples/clp-window-metadata-probe.ts",
     "prepack": "npm run build",

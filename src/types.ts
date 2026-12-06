@@ -17,7 +17,7 @@ export const MAX_STATIC_IMAGE_BYTES = 64 * 1024 * 1024;
 export const MAX_GIF_BYTES = 16 * 1024 * 1024;
 
 /** The CLP version implemented by this SDK. */
-export const CLP_PROTOCOL_VERSION = { major: 2, minor: 4 } as const;
+export const CLP_PROTOCOL_VERSION = { major: 2, minor: 5 } as const;
 
 /** Maximum geometry updates accepted in one frame-presentation packet. */
 export const MAX_PRESENTATION_UPDATES = 256;
@@ -64,9 +64,10 @@ export const ALL_CAPABILITIES = [
   "presentation",
   "window_metadata",
   "scene_batch",
+  "vector_path",
 ] as const;
 
-/** A capability name accepted by CLP v2.4. */
+/** A capability name accepted by CLP v2.5. */
 export type Capability = (typeof ALL_CAPABILITIES)[number];
 
 declare const sessionIdBrand: unique symbol;
@@ -226,7 +227,40 @@ export interface CreatedNode {
 }
 
 /** A retained scene node submitted to `createNode`. */
+export type PathPoint = readonly [number, number];
+export type PathSegment =
+  | { readonly op: "move" | "line"; readonly to: PathPoint }
+  | { readonly op: "cubic"; readonly c1: PathPoint; readonly c2: PathPoint; readonly to: PathPoint }
+  | { readonly op: "close" };
+export type StrokeCap = "butt" | "round" | "square";
+export type StrokeJoin = "miter" | "round" | "bevel";
+
+export interface StrokeStyle {
+  /** Defaults to butt on each open subpath. */
+  readonly startCap?: StrokeCap;
+  readonly endCap?: StrokeCap;
+  /** Defaults to miter, including the seam of a closed subpath. */
+  readonly join?: StrokeJoin;
+  /** Maximum corner-to-tip distance in stroke widths, at least 1. Defaults to 4. */
+  readonly miterLimit?: number;
+}
+
+export type PathPaint =
+  | { readonly kind: "fill"; readonly color: Rgba8 }
+  | {
+      readonly kind: "stroke";
+      readonly color: Rgba8;
+      readonly width: number;
+      readonly style?: StrokeStyle;
+    };
+
 export type NodeInput =
+  | {
+      readonly kind: "path";
+      readonly properties: TextNodeProperties;
+      readonly segments: readonly PathSegment[];
+      readonly paint: PathPaint;
+    }
   | { readonly kind: "empty"; readonly properties: NodeProperties }
   | {
       readonly kind: "rectangle";
@@ -249,6 +283,11 @@ export type NodeInput =
 
 /** A visual replacement accepted by `setNode`. */
 export type NodeVisual =
+  | {
+      readonly kind: "path";
+      readonly segments?: readonly PathSegment[];
+      readonly paint?: PathPaint;
+    }
   | { readonly kind: "empty" }
   | { readonly kind: "rectangle"; readonly color: Rgba8 }
   | {

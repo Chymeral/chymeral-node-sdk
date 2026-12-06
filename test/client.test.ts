@@ -17,7 +17,32 @@ import { FakeClpHost } from "./clp-host.js";
 
 const SESSION_ID = "session-1";
 
-test("completes CLP v2.4 lifecycle and serializes the complete public API", async (context) => {
+test("rejects invalid miter limits before sending a path edit", async (context) => {
+  const host = await FakeClpHost.start();
+  context.after(() => host.close());
+  const client = await connectClient(host, ["scene", "vector_path"]);
+  for (const miterLimit of [0.99, NaN, Infinity, Number.MAX_VALUE]) {
+    await assert.rejects(
+      client.setNode("node-1" as NodeHandle, {
+        visual: {
+          kind: "path",
+          paint: { kind: "stroke", width: 2, color: [1, 2, 3, 255], style: { miterLimit } },
+        },
+      }),
+      InvalidInputError,
+    );
+  }
+  const close = client.close();
+  assert.deepEqual(await host.nextJson(), { type: "close" });
+  await host.sendJson({
+    type: "closed",
+    session_id: SESSION_ID,
+    reason: { kind: "client_requested" },
+  });
+  await close;
+});
+
+test("completes CLP v2.5 lifecycle and serializes the complete public API", async (context) => {
   const host = await FakeClpHost.start();
   context.after(() => host.close());
   const client = await connectClient(host);
@@ -543,24 +568,32 @@ test("coalesces presentation packets and reports their asynchronous status", asy
   );
 });
 
-test("reconnects once to a CLP v2.0 host without v2.1 or v2.4 capabilities", async (context) => {
+test("retries the v2.4 and v2.0 profiles after hello rejection", async (context) => {
   const host = await FakeClpHost.start();
   context.after(() => host.close());
 
   const connecting = Client.connect(host.endpoint, "test-token");
   assert.deepEqual(await host.nextJson(), {
     type: "hello",
-    protocol: { major: 2, minor: 4 },
+    protocol: { major: 2, minor: 5 },
     token: "test-token",
     capabilities: [...ALL_CAPABILITIES],
   });
   await host.sendJson({
     type: "error",
     code: "unsupported_version",
-    message: "CLP v2.4 is unavailable",
+    message: "CLP v2.5 is unavailable",
   });
 
-  const legacyCapabilities = [...ALL_CAPABILITIES].filter(
+  const v24 = ALL_CAPABILITIES.filter((cap) => cap !== "vector_path");
+  assert.deepEqual(await host.nextJson(), {
+    type: "hello",
+    protocol: { major: 2, minor: 4 },
+    token: "test-token",
+    capabilities: v24,
+  });
+  await host.sendJson({ type: "error", code: "unsupported_version", message: "v2.4 unavailable" });
+  const legacyCapabilities = v24.filter(
     (capability) =>
       capability !== "presentation" &&
       capability !== "window_metadata" &&
@@ -677,13 +710,13 @@ async function connectClient(
   const connecting = Client.connect(host.endpoint, "test-token", requestedCapabilities);
   assert.deepEqual(await host.nextJson(), {
     type: "hello",
-    protocol: { major: 2, minor: 4 },
+    protocol: { major: 2, minor: 5 },
     token: "test-token",
     capabilities: requestedCapabilities,
   });
   const init = {
     type: "init",
-    protocol: { major: 2, minor: 4 },
+    protocol: { major: 2, minor: 5 },
     session_id: SESSION_ID,
     capabilities: requestedCapabilities,
     context: {

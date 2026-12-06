@@ -11,6 +11,10 @@ import {
   SceneBatch,
   type Capability,
   type NodeHandle,
+  type NodeInput,
+  type NodeVisual,
+  type PathSegment,
+  CapabilityNotGrantedError,
 } from "../src/index.js";
 import { FakeClpHost } from "./clp-host.js";
 
@@ -19,7 +23,7 @@ const FIXTURE_V2_0_DIRECTORY = fileURLToPath(new URL("../fixtures/clp/v2.0/", im
 const FIXTURE_V2_1_DIRECTORY = fileURLToPath(new URL("../fixtures/clp/v2.1/", import.meta.url));
 const FIXTURE_V2_4_DIRECTORY = fileURLToPath(new URL("../fixtures/clp/v2.4/", import.meta.url));
 const V2_1_CAPABILITIES: readonly Capability[] = ALL_CAPABILITIES.filter(
-  (capability) => capability !== "scene_batch",
+  (capability) => capability !== "scene_batch" && capability !== "vector_path",
 );
 
 type FixtureDirection = "client_to_host" | "host_to_client";
@@ -141,7 +145,7 @@ test("replays the vendored canonical CLP v2.1 fixture corpus through the public 
   const host = await FakeClpHost.start();
   context.after(() => host.close());
   const transcript = new FixtureTranscript(
-    withClientProtocolMinor(vector(corpus, "frame-presentation").frames, 4),
+    withClientProtocolMinor(vector(corpus, "frame-presentation").frames, 5),
   );
   const client = await connectV21FixtureClient(host, transcript);
 
@@ -191,7 +195,19 @@ test("replays the vendored CLP v2.4 scene-batch fixture through the public clien
   const host = await FakeClpHost.start();
   context.after(() => host.close());
   const transcript = new FixtureTranscript(vector(corpus, "atomic-scene-batch").frames);
-  const connecting = Client.connect(host.endpoint, FIXTURE_TOKEN, ["scene", "text", "scene_batch"]);
+  const caps: Capability[] = ["scene", "text", "scene_batch", "vector_path"];
+  const connecting = Client.connect(host.endpoint, FIXTURE_TOKEN, caps);
+  assert.deepEqual(await host.nextJson(), {
+    type: "hello",
+    protocol: { major: 2, minor: 5 },
+    token: FIXTURE_TOKEN,
+    capabilities: caps,
+  });
+  await host.sendJson({
+    type: "error",
+    code: "invalid_message",
+    message: "unknown capability vector_path",
+  });
   await transcript.expectClientJson(host);
   await transcript.sendHostJson(host);
   await transcript.expectClientJson(host);
@@ -199,6 +215,8 @@ test("replays the vendored CLP v2.4 scene-batch fixture through the public clien
   await transcript.expectClientJson(host);
   const client = await connecting;
 
+  assert.equal(client.session.protocolVersion.minor, 4);
+  assert.equal(client.hasCapability("vector_path"), false);
   const batch = client.applySceneBatch(
     new SceneBatch()
       .createNode(
@@ -254,6 +272,225 @@ test("replays the vendored CLP v2.4 scene-batch fixture through the public clien
   transcript.assertComplete();
 });
 
+const overlay = { layer: "overlay" } as const;
+const amber = [255, 177, 65, 255] as const;
+
+function circle(radius: number, k: number): PathSegment[] {
+  const r = radius;
+  return [
+    { op: "move", to: [r, 0] },
+    { op: "cubic", c1: [r, k], c2: [k, r], to: [0, r] },
+    { op: "cubic", c1: [-k, r], c2: [-r, k], to: [-r, 0] },
+    { op: "cubic", c1: [-r, -k], c2: [-k, -r], to: [0, -r] },
+    { op: "cubic", c1: [k, -r], c2: [r, -k], to: [r, 0] },
+    { op: "close" },
+  ];
+}
+
+function curve(x: number): PathSegment[] {
+  return [
+    { op: "move", to: [x - 3, 0] },
+    { op: "cubic", c1: [x - 1, -2], c2: [x + 1, 2], to: [x + 3, 0] },
+  ];
+}
+
+function rectangle(x: number, overlapEnabled: boolean): NodeInput {
+  return {
+    kind: "rectangle",
+    properties: { x, y: 0, width: 1, height: 1, overlapEnabled },
+    color: [255, 255, 255, 255],
+  };
+}
+
+async function expectOverlapEvent(
+  client: Client,
+  kind: "overlap_enter" | "overlap_leave",
+  first: NodeHandle,
+  second: NodeHandle,
+) {
+  assert.deepEqual(await client.nextNotification(), {
+    kind: "event",
+    event: { kind: "scene", event: { kind, first, second } },
+  });
+}
+
+async function ringAndOpenCurve(client: Client) {
+  const properties = { x: 0, y: 0, overlapEnabled: true };
+  const ring = (
+    await client.createNode(
+      {
+        kind: "path",
+        properties,
+        segments: [...circle(24, 13), ...circle(12, 7)],
+        paint: { kind: "fill", color: [38, 211, 176, 255] },
+      },
+      overlay,
+    )
+  ).node;
+  const open = (
+    await client.createNode(
+      {
+        kind: "path",
+        properties,
+        segments: curve(0),
+        paint: { kind: "stroke", width: 2, color: amber },
+      },
+      overlay,
+    )
+  ).node;
+  assert.deepEqual(await client.getOverlaps(ring), []);
+  await client.setNode(open, { properties: { x: 18 } });
+  await expectOverlapEvent(client, "overlap_enter", ring, open);
+  assert.deepEqual(await client.getOverlaps(ring), [open]);
+  await client.setNode(open, { visual: { kind: "path", segments: curve(-18) } });
+  await expectOverlapEvent(client, "overlap_leave", ring, open);
+  await client.setNode(open, {
+    visual: {
+      kind: "path",
+      paint: {
+        kind: "stroke",
+        color: amber,
+        width: 3,
+        style: { startCap: "round", endCap: "square", join: "bevel", miterLimit: 4 },
+      },
+    },
+  });
+  assert.deepEqual(await client.getOverlaps(open), []);
+  const sample = (await client.createNode(rectangle(18, true), overlay)).node;
+  await expectOverlapEvent(client, "overlap_enter", ring, sample);
+  assert.deepEqual(await client.getOverlaps(sample), [ring]);
+}
+
+async function cornerAlphaBatch(client: Client) {
+  const image = await client.uploadImage({
+    kind: "rgba8",
+    width: 2,
+    height: 1,
+    pixels: Uint8Array.of(255, 255, 255, 127, 255, 255, 255, 128),
+  });
+  const miter = (miterLimit: number): NodeVisual => ({
+    kind: "path",
+    paint: {
+      kind: "stroke",
+      width: 20,
+      color: amber,
+      style: { startCap: "butt", endCap: "butt", join: "miter", miterLimit },
+    },
+  });
+  const created = await client.applySceneBatch(
+    new SceneBatch()
+      .createNode(
+        "corner",
+        {
+          kind: "path",
+          properties: { x: 100, y: 100, overlapEnabled: true },
+          segments: [
+            { op: "move", to: [0, 80] },
+            { op: "line", to: [20, 0] },
+            { op: "line", to: [40, 80] },
+          ],
+          paint: {
+            kind: "stroke",
+            width: 20,
+            color: amber,
+            style: { startCap: "square", endCap: "round", join: "round", miterLimit: 4 },
+          },
+        },
+        overlay,
+      )
+      .setNode(SceneBatch.alias("corner"), { visual: miter(2.25) }),
+  );
+  assert.deepEqual(created.operations, [{ kind: "created", alias: "corner" }, { kind: "updated" }]);
+  const corner = created.nodes.corner?.node;
+  assert.ok(corner);
+  const mask = (
+    await client.createNode(
+      {
+        kind: "image",
+        properties: { x: 118, y: 70, width: 16, height: 1, overlapEnabled: true },
+        image,
+        opacity: 1,
+        contactShape: { kind: "alpha", threshold: 128 },
+      },
+      overlay,
+    )
+  ).node;
+  assert.deepEqual(await client.getOverlaps(mask), []);
+  await client.setNode(mask, { properties: { x: 110 } });
+  await expectOverlapEvent(client, "overlap_enter", corner, mask);
+  assert.deepEqual(await client.getOverlaps(mask), [corner]);
+  const invalid = new SceneBatch()
+    .setNode(corner, { visual: miter(2) })
+    .setNode(corner, { visual: { kind: "path", segments: [] } });
+  await assert.rejects(
+    client.applySceneBatch(invalid),
+    (e: unknown) =>
+      e instanceof CommandError &&
+      e.code === "invalid_node_change" &&
+      e.message.endsWith(": scene batch operation 1 failed: path needs 1 to 32 segments"),
+  );
+  assert.deepEqual(await client.getOverlaps(mask), [corner]);
+  await client.setNode(corner, { visual: miter(2) });
+  await expectOverlapEvent(client, "overlap_leave", corner, mask);
+  assert.deepEqual(await client.getOverlaps(mask), []);
+}
+
+async function vectorCapabilityUnavailable(client: Client) {
+  assert.equal(client.hasCapability("vector_path"), false);
+  const paint = { kind: "stroke", width: 2, color: amber } as const;
+  const probe: NodeInput = { kind: "path", properties: { x: 0, y: 0 }, segments: curve(0), paint };
+  const denied = (e: unknown) =>
+    e instanceof CapabilityNotGrantedError && e.capability === "vector_path";
+  await assert.rejects(client.createNode(probe, overlay), denied);
+  await assert.rejects(
+    client.applySceneBatch(new SceneBatch().createNode("probe", probe, overlay)),
+    denied,
+  );
+  const { node } = await client.createNode(rectangle(0, false), overlay);
+  await assert.rejects(client.setNode(node, { visual: { kind: "path", paint } }), denied);
+}
+
+test("replays the frozen CLP v2.5 vector path corpus", { timeout: 15000 }, async (context) => {
+  const directory = fileURLToPath(new URL("../fixtures/clp/v2.5/", import.meta.url));
+  const corpus = await loadFixtureCorpus(directory, { major: 2, minor: 5 });
+  const cases: [string, Capability[], (client: Client) => Promise<void>][] = [
+    ["ring-and-open-curve", ["scene", "overlap", "vector_path"], ringAndOpenCurve],
+    [
+      "corner-alpha-batch",
+      ["scene", "images", "overlap", "scene_batch", "vector_path"],
+      cornerAlphaBatch,
+    ],
+    [
+      "vector-capability-unavailable",
+      ["scene", "scene_batch", "vector_path"],
+      vectorCapabilityUnavailable,
+    ],
+  ];
+  assert.equal(cases.length, corpus.vectors.length);
+  for (const [id, capabilities, exercise] of cases) {
+    await context.test(id, async (t) => {
+      const host = await FakeClpHost.start();
+      t.after(() => host.close());
+      const frames = vector(corpus, id).frames;
+      const transcript = new FixtureTranscript(frames);
+      async function replayHost() {
+        for (const frame of frames) {
+          if (frame.direction === "host_to_client") await transcript.sendHostJson(host);
+          else if (frame.kind === "binary") await transcript.expectClientBinary(host);
+          else await transcript.expectClientJson(host);
+        }
+        transcript.assertComplete();
+      }
+      async function replayClient() {
+        const client = await Client.connect(host.endpoint, FIXTURE_TOKEN, capabilities);
+        await exercise(client);
+        assert.deepEqual(await client.close(), { kind: "client_requested" });
+      }
+      await Promise.all([replayHost(), replayClient()]);
+    });
+  }
+});
+
 async function replayWindowMetadata(
   corpus: FixtureCorpus,
   context: test.TestContext,
@@ -261,7 +498,7 @@ async function replayWindowMetadata(
   const host = await FakeClpHost.start();
   context.after(() => host.close());
   const transcript = new FixtureTranscript(
-    withClientProtocolMinor(vector(corpus, "application-window-metadata").frames, 4),
+    withClientProtocolMinor(vector(corpus, "application-window-metadata").frames, 5),
   );
   const client = await connectV21FixtureClient(host, transcript, ["images", "window_metadata"]);
 
@@ -585,9 +822,20 @@ async function connectFixtureClient(
   const connecting = Client.connect(host.endpoint, FIXTURE_TOKEN);
   assert.deepEqual(await host.nextJson(), {
     type: "hello",
-    protocol: { major: 2, minor: 4 },
+    protocol: { major: 2, minor: 5 },
     token: FIXTURE_TOKEN,
     capabilities: [...ALL_CAPABILITIES],
+  });
+  await host.sendJson({
+    type: "error",
+    code: "unsupported_version",
+    message: "fixture CLP v2.0 host",
+  });
+  assert.deepEqual(await host.nextJson(), {
+    type: "hello",
+    protocol: { major: 2, minor: 4 },
+    token: FIXTURE_TOKEN,
+    capabilities: ALL_CAPABILITIES.filter((cap) => cap !== "vector_path"),
   });
   await host.sendJson({
     type: "error",

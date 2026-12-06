@@ -102,6 +102,7 @@ import {
 } from "./codec.js";
 
 const MAX_PENDING_NOTIFICATIONS = 4_096;
+const CLP_PROTOCOL_V2_4: ProtocolVersion = { major: 2, minor: 4 };
 const CLP_PROTOCOL_V2_0: ProtocolVersion = { major: 2, minor: 0 };
 
 interface Deferred<T> {
@@ -131,7 +132,7 @@ function deferred<T>(): Deferred<T> {
 }
 
 /**
- * An asynchronous, dependency-free CLP v2.4 client for Node.js.
+ * An asynchronous, dependency-free CLP v2.5 client for Node.js.
  *
  * `connectFromEnv` completes the `hello → init → init_complete → start →
  * started` lifecycle before resolving. Commands are serialized so a binary
@@ -197,31 +198,23 @@ export class Client {
     if (token.length === 0) {
       throw new InvalidInputError("the CLP token may not be empty");
     }
-    const capabilities = normalizeCapabilities(requestedCapabilities);
-    try {
-      return await Client.connectOnce(endpoint, token, capabilities, CLP_PROTOCOL_VERSION);
-    } catch (error) {
-      if (
-        error instanceof HostError &&
-        (error.code === "unsupported_version" || error.code === "invalid_message")
-      ) {
-        // CLP v2.0 hosts predate v2.1 presentation/window metadata and v2.4
-        // scene batches. They can reject newer enum values before version
-        // negotiation, so retry once with the frozen v2.0 capability set.
-        return Client.connectOnce(
-          endpoint,
-          token,
-          capabilities.filter(
-            (capability) =>
-              capability !== "presentation" &&
-              capability !== "window_metadata" &&
-              capability !== "scene_batch",
-          ),
-          CLP_PROTOCOL_V2_0,
+    let capabilities = normalizeCapabilities(requestedCapabilities);
+    for (const version of [CLP_PROTOCOL_VERSION, CLP_PROTOCOL_V2_4, CLP_PROTOCOL_V2_0]) {
+      if (version.minor === 4) capabilities = capabilities.filter((cap) => cap !== "vector_path");
+      if (version.minor === 0) {
+        capabilities = capabilities.filter(
+          (cap) => cap !== "presentation" && cap !== "window_metadata" && cap !== "scene_batch",
         );
       }
-      throw error;
+      const result = await Client.connectOnce(endpoint, token, capabilities, version);
+      if (result instanceof Client) return result;
+      if (
+        version.minor === 0 ||
+        (result.code !== "unsupported_version" && result.code !== "invalid_message")
+      )
+        throw result;
     }
+    throw new ProtocolError("no compatible CLP version");
   }
 
   private static async connectOnce(
@@ -229,7 +222,7 @@ export class Client {
     token: string,
     capabilities: readonly Capability[],
     requestedProtocol: ProtocolVersion,
-  ): Promise<Client> {
+  ): Promise<Client | HostError> {
     const transport = await FramedTransport.connect(endpoint);
 
     try {
@@ -242,7 +235,9 @@ export class Client {
 
       const init = await transport.nextMessage();
       if (messageType(init) === "error") {
-        throw hostError(init);
+        const rejection = hostError(init);
+        transport.dispose();
+        return rejection;
       }
       if (messageType(init) !== "init") {
         throw unexpectedMessage("init", init);
@@ -258,6 +253,8 @@ export class Client {
       const grantedCapabilities = new Set(
         decodeCapabilities(init.capabilities, "init.capabilities"),
       );
+      if (protocol.minor < 5 || !capabilities.includes("vector_path"))
+        grantedCapabilities.delete("vector_path");
       const context = decodeInitContext(init.context);
 
       await transport.sendJson({ type: "init_complete" });
@@ -846,6 +843,11 @@ export class Client {
         validateOpacity(node.opacity, "node.opacity");
         validateContactShape(node.contactShape, "node.contactShape");
         return;
+      case "path":
+        this.requireCapability("vector_path");
+        validateTextNodeProperties(node.properties, "node.properties");
+        this.requireNodePropertyCapabilities(node.properties);
+        return;
       case "text":
         this.requireCapability("text");
         validateTextNodeProperties(node.properties, "node.properties");
@@ -891,6 +893,7 @@ export class Client {
       }
     }
     if (changes.visual !== undefined) {
+      if (changes.visual.kind === "path") this.requireCapability("vector_path");
       validateNodeVisual(changes.visual, "changes.visual");
       if (changes.visual.kind === "image") {
         this.requireCapability("images");

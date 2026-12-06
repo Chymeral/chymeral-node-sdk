@@ -9,6 +9,9 @@ a chronological archive and do not describe the current public contract.
 
 ## [Unreleased]
 
+- Add typed CLP v2.5 `vector_path` nodes and edits. The client can reconnect at
+  v2.4 with `scene_batch` and the earlier negotiated capabilities.
+
 ## [1.7.1] - 2026-10-26
 
 ### Added

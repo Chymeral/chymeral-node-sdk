@@ -2,7 +2,7 @@
  * Official Node.js and TypeScript client SDK for the Chymeral Link Protocol.
  *
  * Public API names use idiomatic camelCase. The SDK serializes them to the
- * CLP v2.4 wire format internally, with a one-time CLP v2.0 fallback for
+ * CLP v2.5 wire format internally, with v2.4 and v2.0 handshakes for
  * older hosts.
  */
 export { Client } from "./client.js";
@@ -58,6 +58,12 @@ export type {
   NodeChanges,
   NodeHandle,
   NodeInput,
+  PathPaint,
+  PathPoint,
+  PathSegment,
+  StrokeCap,
+  StrokeJoin,
+  StrokeStyle,
   NodeParent,
   NodeProperties,
   NodePropertiesPatch,

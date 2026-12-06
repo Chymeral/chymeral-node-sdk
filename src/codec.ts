@@ -51,6 +51,7 @@ import {
   type NodeProperties,
   type NodePropertiesPatch,
   type NodeVisual,
+  type PathPaint,
   type Notification,
   type PresentationId,
   type PresentationPropertiesPatch,
@@ -102,6 +103,35 @@ export function normalizeSubscriptions(subscriptions: Iterable<Subscription>): S
   return known.filter((subscription) => requested.has(subscription));
 }
 
+function serializePathPaint(paint: PathPaint): Record<string, unknown> {
+  if (paint.kind !== "stroke" || paint.style === undefined) return { ...paint };
+  const { style } = paint;
+  if (style === null || typeof style !== "object" || Array.isArray(style))
+    throw new InvalidInputError("stroke style must be an object");
+  for (const cap of [style.startCap, style.endCap]) {
+    if (cap !== undefined && !["butt", "round", "square"].includes(cap))
+      throw new InvalidInputError("stroke cap must be butt, round or square");
+  }
+  if (style.join !== undefined && !["miter", "round", "bevel"].includes(style.join))
+    throw new InvalidInputError("stroke join must be miter, round or bevel");
+  if (
+    style.miterLimit !== undefined &&
+    (typeof style.miterLimit !== "number" ||
+      !Number.isFinite(Math.fround(style.miterLimit)) ||
+      style.miterLimit < 1)
+  )
+    throw new InvalidInputError("stroke miterLimit must be a finite float of at least 1");
+  return {
+    ...paint,
+    style: {
+      start_cap: style.startCap,
+      end_cap: style.endCap,
+      join: style.join,
+      miter_limit: style.miterLimit,
+    },
+  };
+}
+
 export function serializeNodeInput(node: NodeInput): Record<string, unknown> {
   switch (node.kind) {
     case "empty":
@@ -119,6 +149,13 @@ export function serializeNodeInput(node: NodeInput): Record<string, unknown> {
         image: validateImageHandle(node.image, "node.image"),
         opacity: normalizeOpacity(node.opacity, "node.opacity"),
         contact_shape: serializeContactShape(node.contactShape, "node.contactShape"),
+      };
+    case "path":
+      return {
+        kind: "path",
+        properties: serializeTextNodeProperties(node.properties),
+        segments: node.segments,
+        paint: serializePathPaint(node.paint),
       };
     case "text":
       return {
@@ -342,6 +379,12 @@ export function serializePresentationPropertiesPatch(
 export function serializeNodeVisual(visual: NodeVisual): Record<string, unknown> {
   validateNodeVisual(visual, "visual");
   switch (visual.kind) {
+    case "path":
+      return {
+        kind: "path",
+        segments: visual.segments,
+        paint: visual.paint === undefined ? undefined : serializePathPaint(visual.paint),
+      };
     case "empty":
       return { kind: "empty" };
     case "rectangle":
@@ -998,6 +1041,10 @@ export function validateNodePropertiesPatch(
 
 export function validateNodeVisual(visual: NodeVisual, context: string): void {
   switch (visual.kind) {
+    case "path":
+      if (visual.segments === undefined && visual.paint === undefined)
+        throw new InvalidInputError(`${context} requires segments or paint`);
+      return;
     case "empty":
       return;
     case "rectangle":

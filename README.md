@@ -44,6 +44,39 @@ independent from both Chymeral and CLP versions: compatibility is negotiated at
 connection time. The released `1.7.x` line is the stable public API for CLP
 v2.4. It does not provide legacy command aliases.
 
+## Retained paths on current-dev (CLP v2.5)
+
+Request `scene` and `vector_path`, or use the default `ALL_CAPABILITIES`.
+Check `client.hasCapability("vector_path")` before creating paths on a host
+that may negotiate v2.4. A path uses an intrinsic origin and typed segments.
+
+```ts
+const client = await Client.connectFromEnv(["scene", "vector_path"]);
+if (client.hasCapability("vector_path")) {
+  const { node } = await client.createNode({
+    kind: "path",
+    properties: { x: 20, y: 40 },
+    segments: [
+      { op: "move", to: [0, 0] },
+      { op: "line", to: [52, 0] },
+    ],
+    paint: { kind: "stroke", color: [85, 160, 255, 255], width: 4 },
+  });
+  await client.setNode(node, {
+    visual: {
+      kind: "path",
+      paint: { kind: "stroke", color: [223, 80, 108, 255], width: 6, style: { endCap: "round" } },
+    },
+  });
+}
+await client.close();
+```
+
+Use `startCap`, `endCap`, `join` and `miterLimit` for stroke geometry.
+Batches containing paths also require `scene_batch`. The
+[ring and curve example](examples/clp-vector-probe.ts) runs with
+`npm run example:vector` inside a development host.
+
 ## What it provides
 
 - A lifecycle-aware `Client` that connects through the private endpoint and
@@ -184,6 +217,8 @@ result with `client.hasCapability()`.
 | `text`            | Intrinsic terminal-cell text nodes                              |
 | `presentation`    | Coalesced frame-paced geometry packets                          |
 | `window_metadata` | Session-owned native title and static icon claim                |
+| `scene_batch`     | Atomic creation, updates and removal in one retained scene      |
+| `vector_path`     | Create or edit a filled or stroked path together with `scene`   |
 
 `subscribe()` accepts `raw_input`, `terminal`, and `timing`. Notifications
 can be consumed with `nextNotification()`, `tryNextNotification()`, or the
@@ -211,6 +246,7 @@ atomic patch; `removeNode()` removes a node and all descendants.
 | `rectangle` | Solid RGBA8 visual                                                       |
 | `image`     | A session-owned RGBA8 image or animated GIF                              |
 | `text`      | Intrinsic terminal-cell text with returned metrics                       |
+| `path`      | Retained geometry with an even-odd fill or a styled stroke               |
 
 `uploadImage()` accepts either RGBA8 pixels or encoded GIF bytes and returns
 an opaque `ImageHandle`. Resources belong to the creating session and cannot
@@ -282,8 +318,8 @@ const presentationId = client.presentScene([
 ```
 
 Request both `scene` and `presentation`. A packet contains one through 256
-distinct owned nodes and changes only `x`, `y`, `width`, and `height`; intrinsic
-text accepts only `x` and `y`. The SDK validates empty, duplicate, non-finite,
+distinct owned nodes and changes only `x`, `y`, `width`, and `height`. For path and
+text nodes, the host accepts only `x` and `y`. The SDK validates empty, duplicate, non-finite,
 and oversized packets before writing them. It locally keeps only the newest
 unsent packet, and Chymeral keeps only the newest unpresented packet per
 session.
@@ -295,12 +331,12 @@ coalesced, so an application must not await one status per pointer sample.
 scanout. Keep creation, removal, resource, text, visual, hierarchy, and
 interaction changes on `setNode()`.
 
-`Client.connect()` first requests CLP v2.4. If a compatible earlier host
-explicitly rejects that lifecycle request, it reconnects once with its
-conservative compatibility profile and omits advanced capabilities.
-`presentScene()`, `setWindowMetadata()`, and `applySceneBatch()` throw
-`CapabilityNotGrantedError` when unavailable; the SDK never expands a packet or
-batch into individual `setNode()` calls.
+`Client.connect()` first requests CLP v2.5. A hello rejected with
+`unsupported_version` or `invalid_message` is retried at v2.4 without
+`vector_path`. If the v2.4 hello is also rejected for compatibility, the SDK
+tries v2.0 without `scene_batch`, `presentation` or `window_metadata`.
+Authentication failures and errors after initialization propagate to the caller.
+The session exposes the negotiated version and capabilities.
 
 ## Application window metadata
 
@@ -460,14 +496,11 @@ both fields, and `q` to close only the session. Windows and supported Linux
 backends report dynamic icon support; native Wayland correctly reports `false`
 while still applying the title.
 
-The host repository maintains the language-neutral
-[CLP v2.4 fixture corpus](https://github.com/Chymeral/chymeral/tree/main/protocol/fixtures/v2.4).
-This package vendors its byte-checked snapshot in `fixtures/clp/v2.4`, including
-`SHA256SUMS`, and replays it through the public client and an independent fake
-host. It verifies the complete current lifecycle, capability, scene,
-presentation, metadata, and `SceneBatch` contract. The repository also retains
-compatibility regression vectors internally; the public v2.4 corpus remains the
-canonical reference for SDK authors. These checks complement focused fake-host
+The SDK replays the versioned v2.0, v2.1, v2.4 and v2.5 transcripts through
+its public client. The `fixtures/clp/v2.5` snapshot covers path edits, precise
+overlap, stroke styles and a missing capability. Its `SHA256SUMS` matches
+the [host corpus](https://github.com/Chymeral/chymeral/tree/current-dev/protocol/fixtures/v2.5).
+These checks complement focused fake-host
 tests and the live conformance executable.
 
 GitHub Actions runs the repository quality checks on Linux and Windows with
