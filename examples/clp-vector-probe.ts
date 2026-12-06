@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import {
   Client,
+  SceneBatch,
+  type NodeChanges,
   type Capability,
   type NodeHandle,
   type PathSegment,
@@ -220,8 +222,10 @@ async function main() {
     console.log("Open curve caps, corner joins and miter cutoff passed");
     return;
   }
+  const batched = process.argv.includes("--scene-batch");
   const overlap = process.argv.includes("--overlap");
   const capabilities: Capability[] = ["scene", "input", "vector_path"];
+  if (batched) capabilities.push("scene_batch");
   if (overlap) capabilities.push("overlap", "images");
   const client = await Client.connectFromEnv(capabilities);
   try {
@@ -269,14 +273,10 @@ async function main() {
       const target = n.event.event.target;
       if (target === back.node) console.log("Background received the click");
       if (target === ring.node) {
-        await client.setNode(ring.node, { properties: { x: 165 } });
-        await client.setNode(ring.node, {
-          visual: { kind: "path", segments: [...circle(75), ...circle(18)] },
-        });
-        await client.setNode(ring.node, {
-          visual: { kind: "path", paint: { kind: "fill", color: [223, 80, 108, 255] } },
-        });
-        await client.setNode(curve.node, {
+        const properties = { x: 165 };
+        const segments = [...circle(75), ...circle(18)];
+        const paint: PathPaint = { kind: "fill", color: [223, 80, 108, 255] };
+        const curveChange: NodeChanges = {
           visual: {
             kind: "path",
             segments: [
@@ -285,7 +285,18 @@ async function main() {
             ],
             paint: { kind: "stroke", width: 24, color: [85, 160, 255, 255] },
           },
-        });
+        };
+        if (batched) {
+          const batch = new SceneBatch()
+            .setNode(ring.node, { properties, visual: { kind: "path", segments, paint } })
+            .setNode(curve.node, curveChange);
+          await client.applySceneBatch(batch);
+        } else {
+          await client.setNode(ring.node, { properties });
+          await client.setNode(ring.node, { visual: { kind: "path", segments } });
+          await client.setNode(ring.node, { visual: { kind: "path", paint } });
+          await client.setNode(curve.node, curveChange);
+        }
         console.log("Updated the ring and curve");
       }
       if (target === curve.node) {

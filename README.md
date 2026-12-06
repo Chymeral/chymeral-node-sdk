@@ -75,7 +75,12 @@ await client.close();
 Use `startCap`, `endCap`, `join` and `miterLimit` for stroke geometry.
 Batches containing paths also require `scene_batch`. The
 [ring and curve example](examples/clp-vector-probe.ts) runs with
-`npm run example:vector` inside a development host.
+`npm run example:vector` inside a development host. Run
+`npm run example:vector -- --scene-batch` to update both paths in one atomic
+batch. Across 20 pairs per environment, batching reduced median click-to-present
+latency by 59.5% on the VAIO, 54.8% on Windows and 54.5% on WSL 2/X11.
+The [host acceptance report](https://github.com/Chymeral/chymeral/blob/current-dev/tests/acceptance/m27-linux/README.md#resultados-de-latencia)
+includes absolute timings and p95 values.
 
 ## What it provides
 
